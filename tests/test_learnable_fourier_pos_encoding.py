@@ -6,9 +6,12 @@ import torch
 from learnable_fourier_positional_encoding import LearnableFourierPositionalEncoding
 
 
-def test_output_shapes():
+@pytest.mark.parametrize("use_layernorm", [True, False])
+def test_output_shapes(use_layernorm):
     G, M, F_dim, H_dim, D, gamma = 3, 17, 64, 32, 768, 10.0
-    enc = LearnableFourierPositionalEncoding(G, M, F_dim, H_dim, D, gamma)
+    enc = LearnableFourierPositionalEncoding(
+        G, M, F_dim, H_dim, D, gamma, use_layernorm=use_layernorm
+    )
 
     # Standard 3D input [N, G, M]
     x_3d = torch.randn(97, G, M)
@@ -41,6 +44,61 @@ def test_wr_initialization_matches_normal_zero_gamma_inv_sq():
     assert math.isclose(weights.std().item(), expected_std, rel_tol=0.05)
 
 
+@pytest.mark.parametrize("use_layernorm", [True, False])
+def test_mlp_bias_zero_init_preserves_positional_distinctness(use_layernorm):
+    torch.manual_seed(0)
+    enc = LearnableFourierPositionalEncoding(
+        G=1, M=2, F_dim=768, H_dim=32, D=256, gamma=0.25, use_layernorm=use_layernorm
+    )
+    for module in enc.mlp:
+        if isinstance(module, torch.nn.Linear):
+            assert torch.all(module.bias == 0)
+
+    ys = torch.linspace(-1.0, 1.0, steps=16)
+    xs = torch.linspace(-1.0, 1.0, steps=16)
+    grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+    coords = torch.stack([grid_y, grid_x], dim=-1).reshape(-1, 1, 2)
+
+    with torch.no_grad():
+        pe = enc(coords)
+
+    # Distinct far-apart positions should not collapse to nearly identical vectors at init
+    cos_sim = torch.nn.functional.cosine_similarity(pe[0:1], pe[-1:]).item()
+    assert abs(cos_sim) < 0.5
+
+
+def test_layernorm_mlp_structure_and_scale():
+    torch.manual_seed(0)
+    enc_ln = LearnableFourierPositionalEncoding(
+        G=1, M=2, F_dim=768, H_dim=32, D=256, gamma=1.0
+    )
+    assert enc_ln.use_layernorm is True
+    assert [type(m) for m in enc_ln.mlp] == [
+        torch.nn.LayerNorm,
+        torch.nn.Linear,
+        torch.nn.GELU,
+        torch.nn.LayerNorm,
+        torch.nn.Linear,
+    ]
+
+    enc_no_ln = LearnableFourierPositionalEncoding(
+        G=1, M=2, F_dim=768, H_dim=32, D=256, gamma=1.0, use_layernorm=False
+    )
+    assert [type(m) for m in enc_no_ln.mlp] == [
+        torch.nn.Linear,
+        torch.nn.GELU,
+        torch.nn.Linear,
+    ]
+
+    # With LayerNorm, output scale stays O(1) even for large F_dim
+    x = torch.randn(64, 1, 2)
+    with torch.no_grad():
+        out_ln = enc_ln(x)
+        out_no_ln = enc_no_ln(x)
+    assert out_ln.std().item() > 0.1
+    assert out_ln.std().item() > 5.0 * out_no_ln.std().item()
+
+
 def test_fourier_features_norm_and_gaussian_kernel_approximation():
     torch.manual_seed(42)
     gamma = 5.0
@@ -68,9 +126,12 @@ def test_fourier_features_norm_and_gaussian_kernel_approximation():
     assert math.isclose(actual_inner, expected_inner, abs_tol=0.03)
 
 
-def test_group_independence():
+@pytest.mark.parametrize("use_layernorm", [True, False])
+def test_group_independence(use_layernorm):
     torch.manual_seed(0)
-    enc = LearnableFourierPositionalEncoding(G=3, M=4, F_dim=32, H_dim=16, D=24, gamma=2.0)
+    enc = LearnableFourierPositionalEncoding(
+        G=3, M=4, F_dim=32, H_dim=16, D=24, gamma=2.0, use_layernorm=use_layernorm
+    )
     x1 = torch.randn(5, 3, 4)
     x2 = x1.clone()
     x2[:, 1, :] = torch.randn(5, 4)  # Perturb only group 1
@@ -85,8 +146,11 @@ def test_group_independence():
     assert not torch.allclose(out1[:, per_group : 2 * per_group], out2[:, per_group : 2 * per_group])
 
 
-def test_gradients_flow():
-    enc = LearnableFourierPositionalEncoding(G=2, M=5, F_dim=16, H_dim=8, D=12, gamma=4.0)
+@pytest.mark.parametrize("use_layernorm", [True, False])
+def test_gradients_flow(use_layernorm):
+    enc = LearnableFourierPositionalEncoding(
+        G=2, M=5, F_dim=16, H_dim=8, D=12, gamma=4.0, use_layernorm=use_layernorm
+    )
     x = torch.randn(7, 2, 5, requires_grad=True)
     out = enc(x)
     out.sum().backward()
@@ -96,16 +160,22 @@ def test_gradients_flow():
         assert param.grad is not None, f"Missing gradient for {name}"
 
 
+@pytest.mark.parametrize("use_layernorm", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.bfloat16])
-def test_dtype_preservation(dtype):
-    enc = LearnableFourierPositionalEncoding(G=2, M=4, F_dim=16, H_dim=8, D=12, gamma=2.0).to(dtype)
+def test_dtype_preservation(dtype, use_layernorm):
+    enc = LearnableFourierPositionalEncoding(
+        G=2, M=4, F_dim=16, H_dim=8, D=12, gamma=2.0, use_layernorm=use_layernorm
+    ).to(dtype)
     x = torch.randn(3, 2, 4, dtype=dtype)
     out = enc(x)
     assert out.dtype == dtype
 
 
-def test_torch_export_compatibility():
-    enc = LearnableFourierPositionalEncoding(G=3, M=5, F_dim=32, H_dim=16, D=24, gamma=10.0)
+@pytest.mark.parametrize("use_layernorm", [True, False])
+def test_torch_export_compatibility(use_layernorm):
+    enc = LearnableFourierPositionalEncoding(
+        G=3, M=5, F_dim=32, H_dim=16, D=24, gamma=10.0, use_layernorm=use_layernorm
+    )
     enc.eval()
     x = torch.randn(2, 6, 3, 5)
     exported = torch.export.export(enc, (x,))

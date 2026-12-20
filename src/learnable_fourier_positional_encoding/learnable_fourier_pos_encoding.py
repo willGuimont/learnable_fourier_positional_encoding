@@ -5,7 +5,16 @@ import torch.nn as nn
 
 
 class LearnableFourierPositionalEncoding(nn.Module):
-    def __init__(self, G: int, M: int, F_dim: int, H_dim: int, D: int, gamma: float):
+    def __init__(
+        self,
+        G: int,
+        M: int,
+        F_dim: int,
+        H_dim: int,
+        D: int,
+        gamma: float,
+        use_layernorm: bool = True,
+    ):
         """
         Learnable Fourier Features from https://arxiv.org/pdf/2106.02795.pdf (Algorithm 1)
         Implementation of Algorithm 1: Compute the Fourier feature positional encoding of a multi-dimensional position
@@ -16,6 +25,7 @@ class LearnableFourierPositionalEncoding(nn.Module):
         :param H_dim: hidden layer dimension
         :param D: positional encoding dimension (must be divisible by G)
         :param gamma: scale parameter to initialize Wr ~ N(0, gamma^-2)
+        :param use_layernorm: apply LayerNorm before each MLP dense projection (W1 and W2), as used in the paper's experiments
         """
         super().__init__()
         if G <= 0:
@@ -37,21 +47,35 @@ class LearnableFourierPositionalEncoding(nn.Module):
         self.H_dim = H_dim
         self.D = D
         self.gamma = gamma
+        self.use_layernorm = use_layernorm
         self.scale = 1.0 / math.sqrt(self.F_dim)
 
         # Projection matrix on learned lines (used in eq. 2)
         self.Wr = nn.Linear(self.M, self.F_dim // 2, bias=False)
-        # MLP (GeLU(F @ W1 + B1) @ W2 + B2) (eq. 6)
-        self.mlp = nn.Sequential(
-            nn.Linear(self.F_dim, self.H_dim, bias=True),
-            nn.GELU(),
-            nn.Linear(self.H_dim, self.D // self.G, bias=True),
-        )
+        # MLP (GeLU(F @ W1 + B1) @ W2 + B2) (eq. 6), with optional LayerNorm before W1 and W2
+        if self.use_layernorm:
+            self.mlp = nn.Sequential(
+                nn.LayerNorm(self.F_dim),
+                nn.Linear(self.F_dim, self.H_dim, bias=True),
+                nn.GELU(),
+                nn.LayerNorm(self.H_dim),
+                nn.Linear(self.H_dim, self.D // self.G, bias=True),
+            )
+        else:
+            self.mlp = nn.Sequential(
+                nn.Linear(self.F_dim, self.H_dim, bias=True),
+                nn.GELU(),
+                nn.Linear(self.H_dim, self.D // self.G, bias=True),
+            )
 
         self.init_weights()
 
     def init_weights(self):
         nn.init.normal_(self.Wr.weight, mean=0.0, std=1.0 / self.gamma)
+        # Zero-init MLP biases so a constant offset does not swamp the 1/sqrt(F_dim) Fourier features at init
+        for module in self.mlp:
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                nn.init.zeros_(module.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
