@@ -104,11 +104,12 @@ def test_dtype_preservation(dtype):
     assert out.dtype == dtype
 
 
-def test_torchscript_compatibility():
+def test_torch_export_compatibility():
     enc = LearnableFourierPositionalEncoding(G=3, M=5, F_dim=32, H_dim=16, D=24, gamma=10.0)
-    scripted = torch.jit.script(enc)
+    enc.eval()
     x = torch.randn(2, 6, 3, 5)
-    assert torch.allclose(enc(x), scripted(x))
+    exported = torch.export.export(enc, (x,))
+    assert torch.allclose(enc(x), exported.module()(x))
 
 
 @pytest.mark.parametrize(
