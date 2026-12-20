@@ -4,20 +4,26 @@ build-backend = "hatchling.build"
 
 [project]
 name = "learnable_fourier_positional_encoding"
-version = "0.0.1"
+dynamic = ["version"]
 authors = [
     { name = "William Guimont-Martin", email = "william.guimont-martin@norlab.ulaval.ca" },
 ]
-description = "Learnable Fourier Features for Multi-Dimensional Spatial Positional Encoding "
+description = "Learnable Fourier Features for Multi-Dimensional Spatial Positional Encoding"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.8"
-dependencies = ["numpy", "torch"]
+dependencies = ["torch"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.hatch.version]
+path = "src/learnable_fourier_positional_encoding/__init__.py"
 
 [project.urls]
 Homepage = "https://github.com/willGuimont/learnable_fourier_positional_encoding"
